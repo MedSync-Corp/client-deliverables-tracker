@@ -6,6 +6,19 @@
 vault-context
 .codex/
 
+# Build/closing reports. This repo is PUBLIC and deploys to GitHub Pages, so
+# anything committed here is world-readable and also served at the Pages URL.
+# Reports quote real client acronyms, per-client weekly volumes and which
+# clients are behind on delivery. That is commercial confidentiality, not PHI,
+# but it is not something MedSync publishes. Reports belong in the vault at
+# ~/matthew-ai/02-projects/MedSync/MedSync-Dashboard/, never in this repo.
+reports/
+
+# Proof harnesses and any generated production fixture. Same reason: a fixture
+# is a verbatim copy of live client names and volumes.
+build-harness/
+*fixture*.js
+
 # Environment (contains secrets)
 env.js
 
