@@ -43,6 +43,9 @@
 ├── supabaseClient.js   # Singleton Supabase client
 ├── env.js              # Credentials (SUPABASE_URL, SUPABASE_ANON_KEY) [gitignored]
 │
+├── version.js          # Deploy marker (APP_VERSION) + self-comparison — BUMP ON EVERY DEPLOY
+├── freshness.js        # "Data as of" stamp, Refresh, refetch on tab return, reload banner (Build 7)
+│
 ├── navbar.js           # <app-navbar> component
 ├── kpi-card.js         # <kpi-card> component
 ├── status-badge.js     # <status-badge> component (R/Y/G)
@@ -413,7 +416,15 @@ Control via script.js `openLogModal(client)` and form submission handling.
     ```
     Ride-along caveat: July-dated adjustment rows flow into the CRM tracker-completions sync and appear in the staffing page's SPH series for that date.
 
-13. **Skip week (Build 6)**: "Skip week…" on client detail (Weekly Targets card) writes a normal `weekly_overrides` row with `weekly_qty: 0` and note `Skipped: {reason}` — no new calculation paths. A 0-override renders as a **Skipped badge** (dashboard Due table + client-detail Override column); skipped clients stay visible on the dashboard even at 0 required. Bulk option applies the same upsert to every `status='active'` client. Carry-in semantics (unchanged code): debt owed from the prior week still applies DURING the skipped week; the following week's carry-in computes from the 0 target, so no new debt is created — note that carry-in never chains more than one week anywhere in this system. Undo: Edit target → **Remove override** (deletes the row; baseline applies again).
+13. **Date keys must use `toYMD`, never `toISOString` (Build 7, 2026-08-12)**: `todayEST()` and `mondayOf()` return Dates at **local** midnight. `.toISOString().slice(0,10)` converts to UTC first, so at any positive UTC offset (UTC+1 and east, including Asia/Kolkata where the JAWK team works) the key lands on the **previous day**. That silently broke every override and skip-week lookup for those users and made their writes land on Sunday, invisible to US users. Rule: any `YYYY-MM-DD` used as a **calendar-date key or a DATE column value** goes through `toYMD()`. `toISOString()` is still correct for genuine timestamps (`confirmed_at`) and export filenames. Same rule for comparisons: never compare `new Date(dateOnlyString)` (UTC midnight) against a local-midnight Date; compare normalised `YYYY-MM-DD` strings, which sort chronologically. See `startWeekDesc` in script.js.
+
+14. **`start_week` snapping is FORWARD (Build 7)**: `pickBaselineForWeek` matches with `start_week <= refMon`, so a non-Monday `start_week` already takes effect on the first Monday **on or after** it (Sunday 2026-08-09 already behaves as the week of 2026-08-10). The `data-snap-monday` inputs therefore use `nextMondayOnOrAfter()`, not `mondayOf()`. Flooring would pull the baseline a week earlier and change the target. The 225 historical Sunday-dated `weekly_commitments` rows are harmless (absorbed by the `<=`) and are deliberately left alone.
+
+15. **Deploy marker (Build 7)**: **bump `APP_VERSION` in `version.js` on every deploy.** `freshness.js` compares the bundled constant against the same file re-fetched with `cache: 'no-store'`, and shows a "newer version available, reload" banner on mismatch. Because the constant and the marker are the same file they cannot drift, so a false reload prompt is unreachable; forgetting to bump it just means the banner never appears.
+
+16. **`pickBaselineForWeek` filters by `active` (open question)**: the function uses only currently-active baselines, so editing a client's weekly target rewrites past-week and carry-in math retroactively. An old comment claimed the opposite; the comment was corrected in Build 7 and the code deliberately was not. Changing it would move historical numbers and needs Matthew's decision.
+
+17. **Skip week (Build 6)**: "Skip week…" on client detail (Weekly Targets card) writes a normal `weekly_overrides` row with `weekly_qty: 0` and note `Skipped: {reason}` — no new calculation paths. A 0-override renders as a **Skipped badge** (dashboard Due table + client-detail Override column); skipped clients stay visible on the dashboard even at 0 required. Bulk option applies the same upsert to every `status='active'` client. Carry-in semantics (unchanged code): debt owed from the prior week still applies DURING the skipped week; the following week's carry-in computes from the 0 target, so no new debt is created — note that carry-in never chains more than one week anywhere in this system. Undo: Edit target → **Remove override** (deletes the row; baseline applies again).
 
 ---
 
