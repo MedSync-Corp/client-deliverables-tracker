@@ -26,7 +26,8 @@
     <section class="bg-white rounded-xl shadow p-4 flex flex-wrap items-end gap-4">
       <div>
         <label for="reconMonth" class="block text-sm mb-1 font-medium">Assign corrections to</label>
-        <input type="month" id="reconMonth" value="2026-07" class="border rounded-lg px-3 py-2" />
+        <!-- value is set to the current New York month on load (reconcile.js) -->
+        <input type="month" id="reconMonth" autocomplete="off" class="border rounded-lg px-3 py-2" />
       </div>
       <p class="text-xs text-gray-500 max-w-xl pb-1">
         Corrections are dated the 1st of this month so they land in that month's reporting (partner reports, monthly

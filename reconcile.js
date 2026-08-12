@@ -32,14 +32,26 @@ function addDays(date, days) {
   d.setHours(0, 0, 0, 0);
   return d;
 }
+// Coerce a Date or string to YYYY-MM-DD using LOCAL components (same helper as
+// script.js). Never use toISOString() for a calendar-date key: it converts to
+// UTC first, which shifts the date back a day at any positive UTC offset.
+function toYMD(val) {
+  if (!val) return null;
+  if (typeof val === 'string') return val.slice(0, 10);
+  const d = new Date(val);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
 
 // A correction dated inside the prior or current work week WOULD leak into
 // the dashboard's weekly sums / carry-in window. July 1 is safely in the past
 // today, but the month selector is generic, so guard it.
 function dateTouchesLiveWeeks(ymd) {
   const mon = mondayOf(todayEST());
-  const prevMonY = addDays(mon, -7).toISOString().slice(0, 10);
-  const friY = addDays(mon, 4).toISOString().slice(0, 10);
+  const prevMonY = toYMD(addDays(mon, -7));
+  const friY = toYMD(addDays(mon, 4));
   return ymd >= prevMonY && ymd <= friY;
 }
 
@@ -371,10 +383,18 @@ window.addEventListener('DOMContentLoaded', async () => {
   try { await requireAuth(); } catch { return; }
   wireLogoutButton();
   document.getElementById('reconApply')?.addEventListener('click', applyReconciliation);
-  document.getElementById('reconMonth')?.addEventListener('change', () => {
+
+  // Default the month picker to the CURRENT New York month rather than a
+  // hardcoded one. View default only: nothing about the write path changes,
+  // and the live-week guard below still runs on whatever is selected.
+  const monthEl = document.getElementById('reconMonth');
+  const syncMonthWarn = () => {
     const ymd = selectedMonthYMD();
     const warn = document.getElementById('reconMonthWarn');
     if (warn) warn.classList.toggle('hidden', !ymd || !dateTouchesLiveWeeks(ymd));
-  });
+  };
+  if (monthEl && !monthEl.value) monthEl.value = ymdEST(new Date()).slice(0, 7);
+  monthEl?.addEventListener('change', syncMonthWarn);
+  syncMonthWarn();
   await loadReconcile();
 });

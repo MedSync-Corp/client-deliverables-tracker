@@ -20,11 +20,19 @@
     </div>
 
     <!-- KPIs -->
-    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-      <kpi-card id="kpi-total" label="This Week • Total Due" value="—"></kpi-card>
-      <kpi-card id="kpi-completed" label="This Week • Completed" value="—"></kpi-card>
-      <kpi-card id="kpi-remaining" label="This Week • Remaining" value="—"></kpi-card>
-      <kpi-card id="kpi-lifetime" label="Lifetime • Completed (All Clients)" value="—"></kpi-card>
+    <section class="space-y-2">
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <kpi-card id="kpi-total" label="This Week • Total Due" value="—"></kpi-card>
+        <kpi-card id="kpi-completed" label="This Week • Completed" value="—"></kpi-card>
+        <kpi-card id="kpi-remaining" label="This Week • Remaining" value="—"></kpi-card>
+        <kpi-card id="kpi-lifetime" label="Lifetime • Completed (All Clients)" value="—"></kpi-card>
+      </div>
+      <!-- Freshness: this page snapshots at load, so say how old the snapshot is -->
+      <div class="flex items-center justify-end gap-3 text-xs text-gray-500">
+        <span id="dataAsOf"></span>
+        <button id="refreshData" type="button"
+          class="px-2 py-1 rounded border border-gray-300 hover:bg-gray-50 text-gray-700">Refresh</button>
+      </div>
     </section>
 
     <!-- Finish-week timeline board: test phase -> weeks until finish -->
@@ -70,7 +78,7 @@
         </div>
         <div class="flex items-center gap-4">
           <label class="text-sm inline-flex items-center gap-2" title="Hide clients that have no active weekly commitment and no logged work yet">
-            <input id="filterContracted" type="checkbox" class="rounded" checked />
+            <input id="filterContracted" type="checkbox" class="rounded" checked autocomplete="off" />
             Show started only
             <span id="hiddenCountHint" class="text-xs text-gray-400 font-normal"></span>
           </label>
@@ -119,16 +127,16 @@
         <div class="flex flex-wrap items-center gap-3">
           <span class="text-sm text-gray-600">Scenario:</span>
           <label class="text-sm inline-flex items-center gap-2">
-            <input type="radio" name="recScenario" value="even" checked> Even Split
+            <input type="radio" name="recScenario" value="even" checked autocomplete="off"> Even Split
           </label>
           <label class="text-sm inline-flex items-center gap-2">
-            <input type="radio" name="recScenario" value="risk"> Risk-Weighted
+            <input type="radio" name="recScenario" value="risk" autocomplete="off"> Risk-Weighted
           </label>
           <label class="text-sm inline-flex items-center gap-2">
-            <input type="radio" name="recScenario" value="frontload"> Front-Loaded
+            <input type="radio" name="recScenario" value="frontload" autocomplete="off"> Front-Loaded
           </label>
           <label class="text-sm inline-flex items-center gap-2">
-            <input type="radio" name="recScenario" value="capacity"> Capacity-Aware
+            <input type="radio" name="recScenario" value="capacity" autocomplete="off"> Capacity-Aware
           </label>
         </div>
 

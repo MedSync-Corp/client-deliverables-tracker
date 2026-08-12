@@ -38,7 +38,7 @@
       </div>
       <div class="flex items-center gap-2 text-sm">
         <label for="filterStatus" class="text-gray-600">Show:</label>
-        <select id="filterStatus" class="border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-200">
+        <select id="filterStatus" autocomplete="off" class="border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-200">
           <option value="active" selected>Active clients</option>
           <option value="paused">Paused clients</option>
           <option value="not_started">Not started</option>
@@ -186,7 +186,9 @@
           </div>
           <div>
             <label class="block text-sm mb-1">Start week (Monday)</label>
-            <input id="start_week" name="start_week" type="date" class="w-full border rounded-lg px-3 py-2" />
+            <input id="start_week" name="start_week" type="date" autocomplete="off"
+              data-snap-monday class="w-full border rounded-lg px-3 py-2" />
+            <p class="text-xs text-gray-500 mt-1">Weeks run Monday to Friday. A date that is not a Monday moves forward to the Monday it already takes effect on.</p>
           </div>
         </div>
 

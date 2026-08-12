@@ -111,7 +111,7 @@
           <div class="space-y-3">
             <div>
               <label class="block text-sm mb-1">Target demand (summaries)</label>
-              <input id="capDemand" type="number" min="0" step="1" class="w-full border rounded-lg px-3 py-2" placeholder="e.g., 1200" />
+              <input id="capDemand" autocomplete="off" type="number" min="0" step="1" class="w-full border rounded-lg px-3 py-2" placeholder="e.g., 1200" />
             </div>
             <div>
               <label class="block text-sm mb-1">Period</label>
@@ -121,18 +121,18 @@
                 <label class="inline-flex items-center gap-2"><input type="radio" name="capPeriod" value="custom"> Custom</label>
               </div>
               <div id="capCustomDaysWrap" class="mt-2 hidden">
-                <input id="capDays" type="number" min="1" step="1" class="w-full border rounded-lg px-3 py-2" placeholder="Working days in period" />
+                <input id="capDays" autocomplete="off" type="number" min="1" step="1" class="w-full border rounded-lg px-3 py-2" placeholder="Working days in period" />
               </div>
             </div>
             <div class="grid grid-cols-2 gap-3">
               <div>
                 <label class="block text-sm mb-1">Hours per staff/day</label>
-                <input id="capHrsPer" type="number" min="1" step="0.25" class="w-full border rounded-lg px-3 py-2" value="8" />
+                <input id="capHrsPer" autocomplete="off" type="number" min="1" step="0.25" class="w-full border rounded-lg px-3 py-2" value="8" />
               </div>
               <div>
                 <label class="block text-sm mb-1">Utilization</label>
                 <div class="flex items-center gap-2">
-                  <input id="capUtil" type="number" min="0" max="100" step="1" class="w-full border rounded-lg px-3 py-2" value="85" />
+                  <input id="capUtil" autocomplete="off" type="number" min="0" max="100" step="1" class="w-full border rounded-lg px-3 py-2" value="85" />
                   <span class="text-sm text-gray-500">%</span>
                 </div>
               </div>
@@ -140,7 +140,7 @@
             <div>
               <label class="block text-sm mb-1">Automation factor</label>
               <div class="flex items-center gap-2">
-                <input id="capAuto" type="number" min="0" max="100" step="1" class="w-full border rounded-lg px-3 py-2" value="0" />
+                <input id="capAuto" autocomplete="off" type="number" min="0" max="100" step="1" class="w-full border rounded-lg px-3 py-2" value="0" />
                 <span class="text-sm text-gray-500">%</span>
               </div>
               <p class="text-xs text-gray-500 mt-1">If automation covers 15% of work, enter 15.</p>

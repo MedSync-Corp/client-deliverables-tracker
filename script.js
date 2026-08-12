@@ -2,6 +2,7 @@
 import { getSupabase } from './supabaseClient.js';
 import { requireAuth, wireLogoutButton, getCurrentUser } from './auth.js';
 import { toast } from './toast.js';
+import { wireFreshness, markDataLoaded } from './freshness.js';
 
 /* ===== Utils ===== */
 const fmt = (n) => Number(n || 0).toLocaleString();
@@ -313,7 +314,7 @@ clientForm?.addEventListener('submit', async (e) => {
     const qtyChanged = current && Number(current.weekly_qty) !== newQty;
     if (qtyChanged && newStart) {
       const currentWeekMon = mondayOf(todayEST());
-      const currentWeekStr = currentWeekMon.toISOString().slice(0, 10);
+      const currentWeekStr = toYMD(currentWeekMon);
       const newStartStr = String(newStart).slice(0, 10);
       
       // Only warn if start date is strictly before the current week's Monday
@@ -370,18 +371,32 @@ async function handleDelete(clientId, clientName = 'this client') {
 }
 
 /* ===== Shared calculations ===== */
+// Compare week/start dates as normalised YYYY-MM-DD strings, never as Dates.
+// `new Date("2026-08-10")` is UTC midnight while every Date we build here
+// (todayEST, mondayOf) is LOCAL midnight, so a Date-vs-Date comparison is off by
+// one day for anyone at a positive UTC offset. Lexicographic order on
+// YYYY-MM-DD is chronological order, so string compare is both correct and
+// timezone-independent.
+const startWeekDesc = (a, b) => {
+  const x = toYMD(a.start_week), y = toYMD(b.start_week);
+  return x < y ? 1 : x > y ? -1 : 0;
+};
+
 // Pick the baseline that was in effect for a given week
 // Logic: Find the commitment with the latest start_week that is <= the reference week
-// We don't filter by 'active' because we need historical baselines for past weeks
+// NOTE: this DOES filter by `active`, so past-week and carry-in math uses only
+// currently-active baselines. That is long-standing behaviour and every historical
+// number on the dashboard depends on it; it is deliberately left as-is here.
 function pickBaselineForWeek(commitRows, clientId, refMon) {
-  const refDate = new Date(refMon);
+  const refY = toYMD(refMon);
   const rows = (commitRows || [])
-    .filter(r => r.client_fk === clientId && r.active && new Date(r.start_week) <= refDate)
-    .sort((a, b) => new Date(b.start_week) - new Date(a.start_week));
+    .filter(r => r.client_fk === clientId && r.active && toYMD(r.start_week) <= refY)
+    .sort(startWeekDesc);
   return rows[0]?.weekly_qty || 0;
 }
 function overrideForWeek(overrideRows, clientId, refMon) {
-  const hit = (overrideRows || []).find(r => r.client_fk === clientId && String(r.week_start).slice(0, 10) === refMon.toISOString().slice(0, 10));
+  const key = toYMD(refMon);
+  const hit = (overrideRows || []).find(r => r.client_fk === clientId && toYMD(r.week_start) === key);
   return hit ? Number(hit.weekly_qty) : null;
 }
 function baseTargetFor(ovr, wk, clientId, weekMon) {
@@ -410,8 +425,8 @@ function sumCompleted(rows, clientId, from, to) {
 }
 
 function isStarted(clientId, commits, completions) {
-  const today = todayEST();
-  const startedByCommit = (commits || []).some(r => r.client_fk === clientId && r.active && new Date(r.start_week) <= today);
+  const todayY = toYMD(todayEST());
+  const startedByCommit = (commits || []).some(r => r.client_fk === clientId && r.active && toYMD(r.start_week) <= todayY);
   const startedByWork = (completions || []).some(c => c.client_fk === clientId);
   return startedByCommit || startedByWork;
 }
@@ -426,6 +441,65 @@ function sumUTCs(completions, clientId) {
 /* ===== Week navigation state ===== */
 let __weekOffset = 0; // 0 = this week; 1 = next week; etc.
 
+/* ===== Shareable dashboard view state =====
+   The week offset and the "Show started only" filter both change every number
+   on the page, and both used to live only in memory / restored form state. Two
+   people could hold different values indefinitely with nothing on screen saying
+   so. Mirroring them into the query string makes a pasted link reproduce the
+   sender's screen exactly. */
+function readDashboardStateFromURL() {
+  const q = new URL(location.href).searchParams;
+  const wk = parseInt(q.get('week'), 10);
+  if (Number.isFinite(wk)) __weekOffset = Math.max(-520, Math.min(520, wk));
+  const started = q.get('started');
+  const box = document.getElementById('filterContracted');
+  if (box && (started === '0' || started === '1')) box.checked = started === '1';
+}
+
+/* Snap a hand-picked start_week to a Monday.
+   Direction matters and it is FORWARD, not back. `pickBaselineForWeek` matches
+   with `start_week <= refMon`, so a non-Monday value already takes effect on the
+   first Monday on or AFTER it: Sunday 2026-08-09 already behaves as the week of
+   2026-08-10, and Friday 2026-08-14 already behaves as the week of 2026-08-17.
+   Ceiling to Monday therefore writes down exactly what the picked date already
+   meant. Flooring would silently pull the baseline a week earlier and change the
+   target, which is the one thing this build must not do.
+   Parsed with explicit local components, never `new Date('YYYY-MM-DD')`, which
+   is UTC midnight and can land on the previous day. */
+function nextMondayOnOrAfter(date) {
+  const d = new Date(date);
+  d.setDate(d.getDate() + ((8 - d.getDay()) % 7));
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+function wireMondaySnap() {
+  document.querySelectorAll('input[data-snap-monday]').forEach(input => {
+    if (input.dataset.snapWired) return;
+    input.dataset.snapWired = '1';
+    input.addEventListener('change', () => {
+      const v = input.value;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return;
+      const [y, m, d] = v.split('-').map(Number);
+      const snapped = toYMD(nextMondayOnOrAfter(new Date(y, m - 1, d)));
+      if (snapped !== v) {
+        input.value = snapped;
+        toast.info(`Start week moved to Monday ${snapped}, the week this date already started.`);
+      }
+    });
+  });
+}
+
+function syncDashboardStateToURL() {
+  if (!document.getElementById('filterContracted')) return; // dashboard only
+  const url = new URL(location.href);
+  const started = document.getElementById('filterContracted').checked;
+  if (__weekOffset === 0) url.searchParams.delete('week');
+  else url.searchParams.set('week', String(__weekOffset));
+  if (started) url.searchParams.delete('started');
+  else url.searchParams.set('started', '0');
+  history.replaceState(null, '', url.pathname + (url.search || '') + url.hash);
+}
+
 /* ===== Dashboard ===== */
 let __rowsForRec = [];
 window.__rowsForRec = __rowsForRec; // Expose for console debugging
@@ -436,13 +510,19 @@ async function loadDashboard() {
   
   const supabase = await getSupabase(); if (!supabase) return;
 
-  const [{ data: clients }, { data: wk }, { data: ovr }, comps, { data: plans }, { data: planWeeks }] = await Promise.all([
-    supabase.from('clients').select('id,name,acronym,total_lives,sales_partner,status,is_test,completed,paused,pause_reason').order('name'),
-    supabase.from('weekly_commitments').select('client_fk,weekly_qty,start_week,active'),
-    supabase.from('weekly_overrides').select('client_fk,week_start,weekly_qty'),
+  // Every select is paginated and given a stable .order('id'). PostgREST caps a
+  // request at ~1000 rows and, with no ORDER BY, Postgres may return a different
+  // 1000 each call, which would silently drop a client's baseline for one
+  // person and not another. Nothing is near the cap today (largest is
+  // weekly_commitments at ~510), so this is preventive and inert: it is only
+  // reachable as a behaviour change once a table crosses 1000 rows.
+  const [clients, wk, ovr, comps, plans, planWeeks] = await Promise.all([
+    fetchAllRows(() => supabase.from('clients').select('id,name,acronym,total_lives,sales_partner,status,is_test,completed,paused,pause_reason').order('name').order('id', { ascending: true }), 'dashboard clients'),
+    fetchAllRows(() => supabase.from('weekly_commitments').select('client_fk,weekly_qty,start_week,active').order('id', { ascending: true }), 'dashboard commitments'),
+    fetchAllRows(() => supabase.from('weekly_overrides').select('client_fk,week_start,weekly_qty').order('id', { ascending: true }), 'dashboard overrides'),
     fetchAllRows(() => supabase.from('completions').select('client_fk,occurred_on,qty_completed,qty_utc').order('id', { ascending: true }), 'dashboard completions'),
-    supabase.from('rollout_plans').select('*').eq('status', 'active'),
-    supabase.from('rollout_weeks').select('*')
+    fetchAllRows(() => supabase.from('rollout_plans').select('*').eq('status', 'active').order('id', { ascending: true }), 'dashboard rollout plans'),
+    fetchAllRows(() => supabase.from('rollout_weeks').select('*').order('id', { ascending: true }), 'dashboard rollout weeks')
   ]);
 
   const today = todayEST();
@@ -478,12 +558,19 @@ async function loadDashboard() {
   // (paused, awaiting patients, term, and contract complete are all excluded)
   const activeClients = (clients || []).filter(c => clientStatusValue(c) === 'active');
 
-  // Live hint for how many active clients the "started only" toggle hides
+  // Live hint for the "started only" toggle. This must render in BOTH
+  // directions: when the box is unchecked the totals silently get broader, and
+  // an unlabelled broader number is exactly what two people argue about.
   const hiddenHint = document.getElementById('hiddenCountHint');
   if (hiddenHint) {
     const notStartedCount = activeClients.filter(c => !isStarted(c.id, wk, comps)).length;
-    hiddenHint.textContent = (startedOnly && notStartedCount)
-      ? `(hiding ${notStartedCount} not-started)` : '';
+    if (!notStartedCount) {
+      hiddenHint.textContent = '';
+    } else if (startedOnly) {
+      hiddenHint.textContent = `(hiding ${notStartedCount} not-started)`;
+    } else {
+      hiddenHint.textContent = `(including ${notStartedCount} not-started)`;
+    }
   }
 
   const rows = activeClients.filter(c => {
@@ -554,7 +641,7 @@ async function loadDashboard() {
     let testDayN = null;
     if (c.is_test) {
       const ac = (wk || []).filter(w => w.client_fk === c.id && w.active)
-        .sort((a, b) => new Date(b.start_week) - new Date(a.start_week))[0];
+        .sort(startWeekDesc)[0];
       if (ac) {
         let n = 0;
         for (let d = new Date(String(ac.start_week).slice(0, 10) + 'T00:00:00'); d <= today; d.setDate(d.getDate() + 1)) {
@@ -591,6 +678,9 @@ async function loadDashboard() {
 
   __rowsForRec = rows;
   window.__rowsForRec = rows; // Keep window copy in sync
+
+  syncDashboardStateToURL();
+  markDataLoaded();
 }
 /* Dashboard renders two parallel table sections from one dataset:
    'main' (active production) and 'test' (pinned test-client strip).
@@ -913,12 +1003,12 @@ async function loadClientsList() {
   
   const supabase = await getSupabase(); if (!supabase) { clientsTableBody.innerHTML = `<tr><td class="py-4 px-4 text-sm text-gray-500">Connect Supabase (env.js).</td></tr>`; return; }
 
-  const [{ data: clients }, { data: wk }, comps, { data: plans }, { data: planWeeks }] = await Promise.all([
-    supabase.from('clients').select('id,name,acronym,total_lives,sales_partner,status,is_test,completed,paused,pause_reason').order('name'),
-    supabase.from('weekly_commitments').select('client_fk,weekly_qty,start_week,active'),
+  const [clients, wk, comps, plans, planWeeks] = await Promise.all([
+    fetchAllRows(() => supabase.from('clients').select('id,name,acronym,total_lives,sales_partner,status,is_test,completed,paused,pause_reason').order('name').order('id', { ascending: true }), 'clients list'),
+    fetchAllRows(() => supabase.from('weekly_commitments').select('client_fk,weekly_qty,start_week,active').order('id', { ascending: true }), 'clients commitments'),
     fetchAllRows(() => supabase.from('completions').select('client_fk,qty_completed,qty_utc').order('id', { ascending: true }), 'clients completions'),
-    supabase.from('rollout_plans').select('*').eq('status', 'active'),
-    supabase.from('rollout_weeks').select('*')
+    fetchAllRows(() => supabase.from('rollout_plans').select('*').eq('status', 'active').order('id', { ascending: true }), 'clients rollout plans'),
+    fetchAllRows(() => supabase.from('rollout_weeks').select('*').order('id', { ascending: true }), 'clients rollout weeks')
   ]);
 
   // Cache for filtering
@@ -1034,7 +1124,7 @@ function renderClientsList(clients) {
   const { wk, comps } = __clientsCache;
   
   const latestQty = (id) => {
-    const rows = (wk || []).filter(r => r.client_fk === id && r.active).sort((a, b) => new Date(b.start_week) - new Date(a.start_week));
+    const rows = (wk || []).filter(r => r.client_fk === id && r.active).sort(startWeekDesc);
     return rows[0]?.weekly_qty || 0;
   };
   
@@ -1234,7 +1324,7 @@ async function togglePauseClient(clientId, shouldPause, pauseReason = null) {
 
   // When resuming, update the baseline's start_week to current week so there's no carryover from paused period
   if (!shouldPause) {
-    const currentWeekMon = mondayOf(todayEST()).toISOString().slice(0, 10);
+    const currentWeekMon = toYMD(mondayOf(todayEST()));
     await supabase
       .from('weekly_commitments')
       .update({ start_week: currentWeekMon })
@@ -1320,19 +1410,19 @@ async function loadClientDetail() {
   const id = new URL(location.href).searchParams.get('id');
   const supabase = await getSupabase(); if (!supabase) return;
 
-  const [{ data: client }, { data: addrs }, { data: emrs }, { data: wk }, { data: ovr }, { data: comps }, { data: rolloutPlans }] = await Promise.all([
+  const [{ data: client }, { data: addrs }, { data: emrs }, wk, ovr, comps, { data: rolloutPlans }] = await Promise.all([
     supabase.from('clients').select('*').eq('id', id).single(),
     supabase.from('client_addresses').select('*').eq('client_fk', id).order('id', { ascending: true }),
     supabase.from('client_emrs').select('*').eq('client_fk', id).order('id', { ascending: true }),
-    supabase.from('weekly_commitments').select('*').eq('client_fk', id).order('start_week', { ascending: false }),
-    supabase.from('weekly_overrides').select('*').eq('client_fk', id),
-    supabase.from('completions').select('*').eq('client_fk', id),
+    fetchAllRows(() => supabase.from('weekly_commitments').select('*').eq('client_fk', id).order('start_week', { ascending: false }).order('id', { ascending: true }), 'detail commitments'),
+    fetchAllRows(() => supabase.from('weekly_overrides').select('*').eq('client_fk', id).order('id', { ascending: true }), 'detail overrides'),
+    fetchAllRows(() => supabase.from('completions').select('*').eq('client_fk', id).order('id', { ascending: true }), 'detail completions'),
     supabase.from('rollout_plans').select('*').eq('client_fk', id).order('created_at', { ascending: false })
   ]);
   const planIds = (rolloutPlans || []).map(p => p.id);
-  const { data: rolloutWks } = planIds.length
-    ? await supabase.from('rollout_weeks').select('*').in('plan_fk', planIds)
-    : { data: [] };
+  const rolloutWks = planIds.length
+    ? await fetchAllRows(() => supabase.from('rollout_weeks').select('*').in('plan_fk', planIds).order('id', { ascending: true }), 'detail rollout weeks')
+    : [];
 
   // Display name with acronym if available
   const displayName = client?.acronym ? `${client.name} (${client.acronym})` : (client?.name || 'Client');
@@ -1431,9 +1521,9 @@ async function loadClientDetail() {
   if (body) {
     // Note text of the override row for a week (skip reasons live here)
     const ovrNoteFor = (weekMon) => (ovr || []).find(r =>
-      String(r.week_start).slice(0, 10) === weekMon.toISOString().slice(0, 10))?.note || '';
+      toYMD(r.week_start) === toYMD(weekMon))?.note || '';
     const rowHtml = (weekMon, base, ovrQty, tgt, done, rem) => {
-      const fri2 = fridayEndOf(weekMon).toISOString().slice(0, 10);
+      const fri2 = toYMD(fridayEndOf(weekMon));
       const ovrCell = ovrQty === 0
         ? skippedBadgeHTML(ovrNoteFor(weekMon))
         : ovrQty != null ? fmt(ovrQty) : '—';
@@ -1445,7 +1535,7 @@ async function loadClientDetail() {
         <td class="px-4 py-2 text-sm">${fmt(done)}</td>
         <td class="px-4 py-2 text-sm">${fmt(rem)}</td>
         <td class="px-4 py-2 text-sm text-right">
-          <button class="px-2 py-1 rounded border text-xs" data-ovr="${weekMon.toISOString().slice(0,10)}" data-target="${tgt}" data-has-ovr="${ovrQty != null ? 1 : 0}">Edit target</button>
+          <button class="px-2 py-1 rounded border text-xs" data-ovr="${toYMD(weekMon)}" data-target="${tgt}" data-has-ovr="${ovrQty != null ? 1 : 0}">Edit target</button>
         </td>
       </tr>`;
     };
@@ -1621,10 +1711,10 @@ async function loadPartnersPage() {
 
   const supabase = await getSupabase(); if (!supabase) return;
 
-  const [{ data: clients }, { data: wk }, { data: ovr }, comps] = await Promise.all([
-    supabase.from('clients').select('id,name,acronym,sales_partner,status,completed,paused,pause_reason,total_lives,reported_lives,first_roster_date,ehr_access').order('name'),
-    supabase.from('weekly_commitments').select('client_fk,weekly_qty,start_week,active'),
-    supabase.from('weekly_overrides').select('client_fk,week_start,weekly_qty'),
+  const [clients, wk, ovr, comps] = await Promise.all([
+    fetchAllRows(() => supabase.from('clients').select('id,name,acronym,sales_partner,status,completed,paused,pause_reason,total_lives,reported_lives,first_roster_date,ehr_access').order('name').order('id', { ascending: true }), 'partners clients'),
+    fetchAllRows(() => supabase.from('weekly_commitments').select('client_fk,weekly_qty,start_week,active').order('id', { ascending: true }), 'partners commitments'),
+    fetchAllRows(() => supabase.from('weekly_overrides').select('client_fk,week_start,weekly_qty').order('id', { ascending: true }), 'partners overrides'),
     fetchAllRows(() => supabase.from('completions').select('client_fk,occurred_on,qty_completed,qty_utc').order('id', { ascending: true }), 'partners completions')
   ]);
 
@@ -2481,7 +2571,7 @@ async function skipWeekForClients(clientIds, weekStartYMD, reason) {
 function openSkipWeekModal(client) {
   const mon = mondayOf(todayEST());
   const nextMon = addDays(mon, 7);
-  const ymd = (d) => d.toISOString().slice(0, 10);
+  const ymd = (d) => toYMD(d);
 
   const wrap = document.createElement('div');
   wrap.className = 'fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50';
@@ -2657,7 +2747,7 @@ async function requestStatusChange(clientId, status, clientName) {
   // paused/terminated period doesn't create a huge carry-in (same as Resume).
   if (status === 'active') {
     const supabase = await getSupabase();
-    const currentWeekMon = mondayOf(todayEST()).toISOString().slice(0, 10);
+    const currentWeekMon = toYMD(mondayOf(todayEST()));
     await supabase.from('weekly_commitments')
       .update({ start_week: currentWeekMon })
       .eq('client_fk', clientId)
@@ -2812,7 +2902,7 @@ async function createRolloutPlan(clientId, { totalPopulation, testFilesQty, week
 
   // Baseline commitment: same pattern as the client form / Resume —
   // retire the old active row, start a new one this week.
-  const currentWeekMon = mondayOf(todayEST()).toISOString().slice(0, 10);
+  const currentWeekMon = toYMD(mondayOf(todayEST()));
   await supabase.from('weekly_commitments').update({ active: false }).eq('client_fk', clientId).eq('active', true);
   await supabase.from('weekly_commitments').insert({ client_fk: clientId, weekly_qty: weeklyQty, start_week: currentWeekMon, active: true });
 
@@ -3658,7 +3748,7 @@ function openRecModal() {
   recCapRow.innerHTML = days.map((d, i) => `
     <div>
       <label class="block text-xs text-gray-600 mb-1">${dayLabel(d)}</label>
-      <input type="number" inputmode="numeric" min="0" step="10"
+      <input type="number" inputmode="numeric" min="0" step="10" autocomplete="off"
         class="w-full border rounded-lg px-2 py-1" id="recCap${i}" placeholder="e.g., 200" />
     </div>
   `).join('');
@@ -3672,7 +3762,7 @@ function openRecModal() {
   recBody.innerHTML = '';
   recFoot.innerHTML = '';
 
-  recModal.dataset.days = JSON.stringify(days.map(d => d.toISOString().slice(0,10)));
+  recModal.dataset.days = JSON.stringify(days.map(d => toYMD(d)));
   recModal.dataset.rows = JSON.stringify(rows);
 
   recModal.classList.remove('hidden');
@@ -3738,6 +3828,15 @@ function runRecommendations() {
 window.addEventListener('DOMContentLoaded', async () => {
   try { await requireAuth(); } catch { return; }
   wireLogoutButton();
+  // Forward hygiene: snap any hand-picked start_week back to that week's Monday.
+  // There are 225 historical Sunday-dated rows in weekly_commitments from people
+  // picking Sundays by hand. Those are harmless and are deliberately left alone
+  // (pickBaselineForWeek compares with <=, so a Sunday still resolves to the
+  // correct week). This only stops NEW drift.
+  wireMondaySnap();
+
+  // Restore a shared view (?week=&started=) before the first fetch
+  readDashboardStateFromURL();
   document.getElementById('filterContracted')?.addEventListener('change', loadDashboard);
 
   // Week navigation
@@ -3748,6 +3847,15 @@ window.addEventListener('DOMContentLoaded', async () => {
   // Client search
   const clientSearch = document.getElementById('clientSearch');
   clientSearch?.addEventListener('input', (e) => filterClients(e.target.value));
+
+  // Freshness: "Data as of", manual Refresh, refetch on tab return, deploy banner.
+  // Only the dashboard carries the controls; the handlers no-op elsewhere.
+  wireFreshness(async () => {
+    await loadDashboard();
+    await loadClientsList();
+    await loadClientDetail();
+    await loadPartnersPage();
+  });
 
   // Initial loads
   loadDashboard();

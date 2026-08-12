@@ -196,7 +196,9 @@
           </div>
           <div>
             <label class="block text-sm mb-1">Start week (Monday)</label>
-            <input id="start_week" name="start_week" type="date" class="w-full border rounded-lg px-3 py-2" />
+            <input id="start_week" name="start_week" type="date" autocomplete="off"
+              data-snap-monday class="w-full border rounded-lg px-3 py-2" />
+            <p class="text-xs text-gray-500 mt-1">Weeks run Monday to Friday. A date that is not a Monday moves forward to the Monday it already takes effect on.</p>
           </div>
         </div>
 
