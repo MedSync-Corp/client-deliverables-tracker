@@ -14,7 +14,7 @@
 // Failure mode if someone forgets to bump it: the banner simply never appears,
 // which is the same behaviour as before this file existed. It fails quiet, not
 // loud, and it can never move a number.
-export const APP_VERSION = '2026-08-12-build8';
+export const APP_VERSION = '2026-08-12-build9';
 
 // Matches the literal above in the raw text of this file.
 const VERSION_RE = /APP_VERSION\s*=\s*'([^']+)'/;
