@@ -3,6 +3,7 @@ import { getSupabase } from './supabaseClient.js';
 import { requireAuth, wireLogoutButton, getCurrentUser } from './auth.js';
 import { toast } from './toast.js';
 import { wireFreshness, markDataLoaded } from './freshness.js';
+import { getUserRole, isAdmin, canDelete } from './auth.js';
 
 /* ===== Utils ===== */
 const fmt = (n) => Number(n || 0).toLocaleString();
@@ -206,7 +207,7 @@ function openClientModalBlank() {
 }
 async function openClientModalById(id) {
   const supabase = await getSupabase(); if (!supabase) return toast.error('Supabase not configured.');
-  const { data: client } = await supabase.from('clients').select('*').eq('id', id).single();
+  const { data: client } = await supabase.from('clients').select('*').eq('id', id).is('deleted_at', null).maybeSingle();
   const [{ data: addrs }, { data: emrs }, { data: commits }] = await Promise.all([
     supabase.from('client_addresses').select('line1,line2,city,state,zip').eq('client_fk', id).order('id', { ascending: true }),
     supabase.from('client_emrs').select('vendor,details').eq('client_fk', id).order('id', { ascending: true }),
@@ -351,23 +352,55 @@ clientForm?.addEventListener('submit', async (e) => {
   toast.success('Saved successfully');
 });
 
-/* ===== Delete client ===== */
+/* ===== Delete client (SOFT since Build 8) =====
+   Previously this destroyed the client and cascaded every completion, weekly
+   commitment, override, address, EMR and rollout plan, with no undo.
+   Two reasons that was the wrong design:
+     1. `completions.id` is the CRM's upsert key. Destroying completion rows is
+        precisely the operation with the worst downstream behaviour.
+     2. Per the sync contract, a row vanishing from the sync key does not error,
+        it silently stops updating forever. A soft delete leaves the row there.
+   Now it stamps `deleted_at` and every read path filters it out. Admin-only at
+   the database level; the button is also hidden for non-admins. */
 async function handleDelete(clientId, clientName = 'this client') {
   const ok = await confirmDialog({
     title: 'Delete Client',
-    message: `This permanently removes <span class="font-semibold">${clientName}</span> and ALL related data — completions, weekly targets, overrides, addresses, EMRs, and rollout plans. This cannot be undone.<br><br>Type the client name to confirm:`,
-    confirmLabel: 'Delete permanently',
+    message: `This removes <span class="font-semibold">${clientName}</span> from the dashboard, clients list, partner reports and reconciliation.<br><br>` +
+      `Its history is <b>retained</b> and an admin can restore it from Clients &rarr; Show: Deleted. Nothing is destroyed.<br><br>` +
+      `Type the client name to confirm:`,
+    confirmLabel: 'Delete client',
     confirmClass: 'bg-red-600 hover:bg-red-700',
     requireText: clientName
   });
   if (!ok) return;
   const supabase = await getSupabase(); if (!supabase) return toast.error('Supabase not configured.');
-  // rollout_weeks cascade from rollout_plans via FK
-  const tables = ['completions', 'client_addresses', 'client_emrs', 'weekly_commitments', 'weekly_overrides', 'rollout_plans'];
-  for (const t of tables) await supabase.from(t).delete().eq('client_fk', clientId);
-  await supabase.from('clients').delete().eq('id', clientId);
+  // deleted_at is a genuine timestamp, so toISOString is correct here. It is
+  // NOT a calendar-date key, which is the case that must use toYMD.
+  const { error } = await supabase.from('clients')
+    .update({ deleted_at: new Date().toISOString() })
+    .eq('id', clientId);
+  if (error) {
+    console.error(error);
+    return toast.error(`Could not delete: ${error.message}`);
+  }
   await loadClientsList(); await loadDashboard();
-  toast.success('Client deleted');
+  toast.success(`${clientName} deleted. Restorable from Show: Deleted.`);
+}
+
+/* Restore a soft-deleted client. Admin only, enforced by RLS. */
+async function handleRestore(clientId, clientName = 'this client') {
+  const ok = await confirmDialog({
+    title: 'Restore Client',
+    message: `Restore <span class="font-semibold">${clientName}</span>? It reappears on the dashboard, clients list and partner reports with all of its history intact.`,
+    confirmLabel: 'Restore',
+    confirmClass: 'bg-green-600 hover:bg-green-700'
+  });
+  if (!ok) return;
+  const supabase = await getSupabase(); if (!supabase) return toast.error('Supabase not configured.');
+  const { error } = await supabase.from('clients').update({ deleted_at: null }).eq('id', clientId);
+  if (error) { console.error(error); return toast.error(`Could not restore: ${error.message}`); }
+  await loadClientsList(); await loadDashboard();
+  toast.success(`${clientName} restored`);
 }
 
 /* ===== Shared calculations ===== */
@@ -489,6 +522,57 @@ function wireMondaySnap() {
   });
 }
 
+/* ===== Role-aware UI (Build 8) =====
+   Hides controls the signed-in role cannot use, so nobody clicks a button and
+   gets an opaque RLS failure. This is presentation only. RLS is the actual
+   gate and it is enforced server-side regardless of what is rendered here.
+
+   Anything marked [data-admin-only] disappears for non-admins. Called after
+   every render that can produce such elements, because the clients table is
+   rebuilt on each sort, filter and refresh. */
+async function applyRoleVisibility() {
+  const admin = await canDelete(); // null role (pre-hook token) resolves permissive
+  document.querySelectorAll('[data-admin-only]').forEach(el => {
+    if (el.tagName === 'OPTION') {
+      el.hidden = !admin;
+      el.disabled = !admin;
+      // If a non-admin somehow has it selected, fall back to a safe view.
+      if (!admin && el.selected) { el.selected = false; el.parentElement.value = 'active'; }
+    } else {
+      el.classList.toggle('hidden', !admin);
+    }
+  });
+
+  const role = await getUserRole();
+  const badge = document.getElementById('roleBadge');
+  if (badge) {
+    badge.textContent = role ? role : '';
+    badge.classList.toggle('hidden', !role);
+  }
+}
+
+/* Admin-only pages (reconcile, import) call this. A non-admin who reaches the
+   URL directly gets a clear explanation instead of a page full of failed
+   writes. RLS would block the writes anyway; this makes the reason legible. */
+export async function requireAdminPage() {
+  if (await isAdmin()) return true;
+  const role = await getUserRole();
+  if (role === null) return true; // pre-hook token: let RLS be the gate
+  document.body.innerHTML = `
+    <div class="min-h-screen flex items-center justify-center p-6 bg-gray-50">
+      <div class="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 space-y-3 text-center">
+        <h1 class="text-lg font-semibold">Admin only</h1>
+        <p class="text-sm text-gray-600">
+          This page is restricted to admins because it writes in bulk across many
+          clients. Your role is <b>${role}</b>.
+        </p>
+        <p class="text-sm text-gray-600">Ask an admin if you need this run.</p>
+        <a href="./index.html" class="inline-block px-4 py-2 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700">Back to dashboard</a>
+      </div>
+    </div>`;
+  return false;
+}
+
 function syncDashboardStateToURL() {
   if (!document.getElementById('filterContracted')) return; // dashboard only
   const url = new URL(location.href);
@@ -517,7 +601,7 @@ async function loadDashboard() {
   // weekly_commitments at ~510), so this is preventive and inert: it is only
   // reachable as a behaviour change once a table crosses 1000 rows.
   const [clients, wk, ovr, comps, plans, planWeeks] = await Promise.all([
-    fetchAllRows(() => supabase.from('clients').select('id,name,acronym,total_lives,sales_partner,status,is_test,completed,paused,pause_reason').order('name').order('id', { ascending: true }), 'dashboard clients'),
+    fetchAllRows(() => supabase.from('clients').select('id,name,acronym,total_lives,sales_partner,status,is_test,completed,paused,pause_reason').is('deleted_at', null).order('name').order('id', { ascending: true }), 'dashboard clients'),
     fetchAllRows(() => supabase.from('weekly_commitments').select('client_fk,weekly_qty,start_week,active').order('id', { ascending: true }), 'dashboard commitments'),
     fetchAllRows(() => supabase.from('weekly_overrides').select('client_fk,week_start,weekly_qty').order('id', { ascending: true }), 'dashboard overrides'),
     fetchAllRows(() => supabase.from('completions').select('client_fk,occurred_on,qty_completed,qty_utc').order('id', { ascending: true }), 'dashboard completions'),
@@ -1004,7 +1088,7 @@ async function loadClientsList() {
   const supabase = await getSupabase(); if (!supabase) { clientsTableBody.innerHTML = `<tr><td class="py-4 px-4 text-sm text-gray-500">Connect Supabase (env.js).</td></tr>`; return; }
 
   const [clients, wk, comps, plans, planWeeks] = await Promise.all([
-    fetchAllRows(() => supabase.from('clients').select('id,name,acronym,total_lives,sales_partner,status,is_test,completed,paused,pause_reason').order('name').order('id', { ascending: true }), 'clients list'),
+    fetchAllRows(() => supabase.from('clients').select('id,name,acronym,total_lives,sales_partner,status,is_test,completed,paused,pause_reason,deleted_at').order('name').order('id', { ascending: true }), 'clients list'),
     fetchAllRows(() => supabase.from('weekly_commitments').select('client_fk,weekly_qty,start_week,active').order('id', { ascending: true }), 'clients commitments'),
     fetchAllRows(() => supabase.from('completions').select('client_fk,qty_completed,qty_utc').order('id', { ascending: true }), 'clients completions'),
     fetchAllRows(() => supabase.from('rollout_plans').select('*').eq('status', 'active').order('id', { ascending: true }), 'clients rollout plans'),
@@ -1029,6 +1113,7 @@ async function loadClientsList() {
   }
 
   renderClientsList(getCurrentFilteredClients());
+  applyRoleVisibility();
   wireClientsSortHeaders();
   wireCompletedFilter();
   wireClientReportUI();
@@ -1051,6 +1136,7 @@ function wireClientsSortHeaders() {
     }
     updateClientsSortArrows(thead);
     renderClientsList(getCurrentFilteredClients());
+    applyRoleVisibility();
   });
 }
 
@@ -1074,7 +1160,7 @@ function wireCompletedFilter() {
   const dropdown = document.getElementById('filterStatus');
   if (!dropdown || dropdown.dataset.wired) return;
   dropdown.dataset.wired = 'true';
-  dropdown.addEventListener('change', () => renderClientsList(getCurrentFilteredClients()));
+  dropdown.addEventListener('change', () => { renderClientsList(getCurrentFilteredClients()); applyRoleVisibility(); });
 }
 
 function getCurrentFilteredClients() {
@@ -1088,13 +1174,22 @@ function getCurrentFilteredClients() {
   // read fine. The Show filter applies only while the search box is empty.
   if (term) {
     return __clientsCache.clients.filter(c =>
-      c.name.toLowerCase().includes(term) ||
-      (c.acronym && c.acronym.toLowerCase().includes(term)) ||
-      (c.sales_partner && c.sales_partner.toLowerCase().includes(term))
+      !c.deleted_at && (
+        c.name.toLowerCase().includes(term) ||
+        (c.acronym && c.acronym.toLowerCase().includes(term)) ||
+        (c.sales_partner && c.sales_partner.toLowerCase().includes(term))
+      )
     );
   }
 
-  let filtered = __clientsCache.clients;
+  // "Deleted" is the ONLY view that shows soft-deleted clients. Every other
+  // view, including "All", excludes them, so a deleted client cannot quietly
+  // reappear in a normal list.
+  if (statusFilter === 'deleted') {
+    return __clientsCache.clients.filter(c => !!c.deleted_at);
+  }
+
+  let filtered = __clientsCache.clients.filter(c => !c.deleted_at);
 
   // Filter by status
   if (statusFilter === 'active') {
@@ -1241,7 +1336,9 @@ function renderClientsList(clients) {
           <div class="actions-menu hidden absolute right-0 mt-1 w-44 bg-white border rounded-lg shadow-lg z-10">
             <button class="w-full text-left px-3 py-2 text-sm hover:bg-gray-100" data-edit="${c.id}">Edit</button>
             ${statusActions}
-            <button class="w-full text-left px-3 py-2 text-sm text-red-600 hover:bg-gray-100" data-delete="${c.id}" data-name="${c.name}">Delete</button>
+            ${c.deleted_at
+              ? `<button class="w-full text-left px-3 py-2 text-sm text-green-700 hover:bg-gray-100" data-restore="${c.id}" data-name="${c.name}" data-admin-only>Restore</button>`
+              : `<button class="w-full text-left px-3 py-2 text-sm text-red-600 hover:bg-gray-100" data-delete="${c.id}" data-name="${c.name}" data-admin-only>Delete</button>`}
           </div>
         </div>
       </td>`;
@@ -1277,6 +1374,8 @@ function renderClientsList(clients) {
       return;
     }
     
+    const res = e.target.closest('button[data-restore]');
+    if (res) { await handleRestore(res.dataset.restore, res.dataset.name); return; }
     const del = e.target.closest('button[data-delete]');
     if (del) { await handleDelete(del.dataset.delete, del.dataset.name); return; }
     const edit = e.target.closest('button[data-edit]');
@@ -1411,7 +1510,7 @@ async function loadClientDetail() {
   const supabase = await getSupabase(); if (!supabase) return;
 
   const [{ data: client }, { data: addrs }, { data: emrs }, wk, ovr, comps, { data: rolloutPlans }] = await Promise.all([
-    supabase.from('clients').select('*').eq('id', id).single(),
+    supabase.from('clients').select('*').eq('id', id).maybeSingle(),
     supabase.from('client_addresses').select('*').eq('client_fk', id).order('id', { ascending: true }),
     supabase.from('client_emrs').select('*').eq('client_fk', id).order('id', { ascending: true }),
     fetchAllRows(() => supabase.from('weekly_commitments').select('*').eq('client_fk', id).order('start_week', { ascending: false }).order('id', { ascending: true }), 'detail commitments'),
@@ -1424,10 +1523,38 @@ async function loadClientDetail() {
     ? await fetchAllRows(() => supabase.from('rollout_weeks').select('*').in('plan_fk', planIds).order('id', { ascending: true }), 'detail rollout weeks')
     : [];
 
+  // maybeSingle() returns null rather than throwing when the id does not
+  // resolve, so guard before touching the row.
+  if (!client) {
+    nameEl.textContent = 'Client not found';
+    const meta0 = document.getElementById('clientMeta');
+    if (meta0) meta0.textContent = 'This client does not exist, or you do not have access to it.';
+    return;
+  }
+
   // Display name with acronym if available
   const displayName = client?.acronym ? `${client.name} (${client.acronym})` : (client?.name || 'Client');
   nameEl.textContent = displayName;
-  
+
+  // Client detail deliberately still loads soft-deleted clients, so an admin
+  // arriving from Clients -> Show: Deleted can inspect the history before
+  // deciding to restore. Say so loudly rather than rendering a page that looks
+  // live but is invisible everywhere else.
+  const deletedBanner = document.getElementById('clientDeletedBanner');
+  if (deletedBanner) {
+    const isDeleted = !!client.deleted_at;
+    deletedBanner.classList.toggle('hidden', !isDeleted);
+    deletedBanner.classList.toggle('flex', isDeleted);
+    if (isDeleted) {
+      deletedBanner.innerHTML =
+        `<span><b>This client is deleted.</b> It is hidden from the dashboard, clients list, partner reports and reconciliation. Its history is intact.</span>` +
+        `<button id="restoreClientBtn" data-admin-only class="shrink-0 px-3 py-1 rounded-lg bg-white text-red-700 font-medium hover:bg-red-50">Restore</button>`;
+      document.getElementById('restoreClientBtn')?.addEventListener('click',
+        () => handleRestore(client.id, client.name));
+      applyRoleVisibility();
+    }
+  }
+
   const sv = clientStatusValue(client);
 
   const meta = document.getElementById('clientMeta');
@@ -1696,7 +1823,7 @@ async function hydratePartnerDatalist() {
   const list = document.getElementById('partnerList');
   if (!list) return;
   const supabase = await getSupabase(); if (!supabase) return;
-  const { data } = await supabase.from('clients').select('sales_partner');
+  const { data } = await supabase.from('clients').select('sales_partner').is('deleted_at', null);
   const names = Array.from(new Set((data || []).map(r => r.sales_partner).filter(Boolean))).sort();
   list.innerHTML = names.map(n => `<option value="${n}"></option>`).join('');
 }
@@ -1712,7 +1839,7 @@ async function loadPartnersPage() {
   const supabase = await getSupabase(); if (!supabase) return;
 
   const [clients, wk, ovr, comps] = await Promise.all([
-    fetchAllRows(() => supabase.from('clients').select('id,name,acronym,sales_partner,status,completed,paused,pause_reason,total_lives,reported_lives,first_roster_date,ehr_access').order('name').order('id', { ascending: true }), 'partners clients'),
+    fetchAllRows(() => supabase.from('clients').select('id,name,acronym,sales_partner,status,completed,paused,pause_reason,total_lives,reported_lives,first_roster_date,ehr_access').is('deleted_at', null).order('name').order('id', { ascending: true }), 'partners clients'),
     fetchAllRows(() => supabase.from('weekly_commitments').select('client_fk,weekly_qty,start_week,active').order('id', { ascending: true }), 'partners commitments'),
     fetchAllRows(() => supabase.from('weekly_overrides').select('client_fk,week_start,weekly_qty').order('id', { ascending: true }), 'partners overrides'),
     fetchAllRows(() => supabase.from('completions').select('client_fk,occurred_on,qty_completed,qty_utc').order('id', { ascending: true }), 'partners completions')
@@ -2628,7 +2755,7 @@ function openSkipWeekModal(client) {
       let ids = [client.id];
       if (applyAll) {
         const supabase = await getSupabase(); if (!supabase) return toast.error('Supabase not configured.');
-        const { data: actives, error } = await supabase.from('clients').select('id').eq('status', 'active');
+        const { data: actives, error } = await supabase.from('clients').select('id').eq('status', 'active').is('deleted_at', null);
         if (error) { console.error(error); return toast.error('Failed to load active clients.'); }
         ids = (actives || []).map(r => r.id);
         const ok = await confirmDialog({
@@ -3828,6 +3955,8 @@ function runRecommendations() {
 window.addEventListener('DOMContentLoaded', async () => {
   try { await requireAuth(); } catch { return; }
   wireLogoutButton();
+  applyRoleVisibility();
+
   // Forward hygiene: snap any hand-picked start_week back to that week's Monday.
   // There are 225 historical Sunday-dated rows in weekly_commitments from people
   // picking Sundays by hand. Those are harmless and are deliberately left alone
