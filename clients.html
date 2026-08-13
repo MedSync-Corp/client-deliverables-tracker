@@ -16,7 +16,7 @@
     <div class="flex items-center justify-between">
       <h1 class="text-2xl font-bold">Clients</h1>
       <div class="flex items-center gap-4">
-        <a href="./reconcile.html" class="text-sm text-gray-500 hover:text-indigo-600 hover:underline"
+        <a href="./reconcile.html" data-admin-only class="text-sm text-gray-500 hover:text-indigo-600 hover:underline"
            title="Enter true lifetime totals per client; corrections are dated to a cutover month">Reconcile production</a>
         <button id="btnAddClient" class="px-3 py-2 rounded bg-indigo-600 text-white hover:bg-indigo-700">Add Client</button>
       </div>
@@ -46,6 +46,8 @@
           <option value="term">Term</option>
           <option value="contract_complete">Contract Complete</option>
           <option value="all">All clients</option>
+          <!-- Admin only. Hidden for other roles by applyRoleVisibility(). -->
+          <option value="deleted" data-admin-only>Deleted (restorable)</option>
         </select>
       </div>
     </div>

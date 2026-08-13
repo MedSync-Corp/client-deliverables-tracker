@@ -5,7 +5,7 @@
 // untouched; deltas may be negative for over-logged clients.
 // Standalone page module — intentionally does not import from script.js.
 import { getSupabase } from './supabaseClient.js';
-import { requireAuth, wireLogoutButton, getCurrentUser } from './auth.js';
+import { requireAuth, wireLogoutButton, getCurrentUser, isAdmin, getUserRole } from './auth.js';
 import { toast } from './toast.js';
 
 const fmt = (n) => Number(n || 0).toLocaleString();
@@ -129,7 +129,7 @@ async function fetchData() {
   if (!supabase) { toast.error('Supabase not configured.'); return false; }
 
   const [{ data: clients }, comps] = await Promise.all([
-    supabase.from('clients').select('id,name,acronym,status').order('name'),
+    supabase.from('clients').select('id,name,acronym,status').is('deleted_at', null).order('name'),
     fetchAllRows(() => supabase.from('completions')
       .select('id,client_fk,occurred_on,qty_completed,qty_utc,note,inserted_at')
       .order('id', { ascending: true }), 'reconcile completions')
@@ -379,8 +379,30 @@ async function loadReconcile() {
   renderRecent();
 }
 
+/* Admin gate for this page. A pre-hook token (null role) is allowed through and
+   left to RLS, so enabling the auth hook is not a prerequisite for the page to
+   keep working for the existing account. */
+async function reconcileAdminGate() {
+  if (await isAdmin()) return true;
+  const role = await getUserRole();
+  if (role === null) return true;
+  document.body.innerHTML = `
+    <div class="min-h-screen flex items-center justify-center p-6 bg-gray-50">
+      <div class="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 space-y-3 text-center">
+        <h1 class="text-lg font-semibold">Admin only</h1>
+        <p class="text-sm text-gray-600">Reconciliation writes correction rows across many clients at once, so it is restricted to admins. Your role is <b>${role}</b>.</p>
+        <a href="./clients.html" class="inline-block px-4 py-2 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700">Back to clients</a>
+      </div>
+    </div>`;
+  return false;
+}
+
 window.addEventListener('DOMContentLoaded', async () => {
   try { await requireAuth(); } catch { return; }
+  // Reconcile writes correction rows in bulk across many clients, so it is
+  // admin only (RLS enforces it; this makes the reason legible instead of
+  // showing a page whose every write silently fails).
+  if (!(await reconcileAdminGate())) return;
   wireLogoutButton();
   document.getElementById('reconApply')?.addEventListener('click', applyReconciliation);
 

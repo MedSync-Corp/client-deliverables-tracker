@@ -183,7 +183,7 @@
   <script type="module" src="./footer.js"></script>
   <script type="module">
     import { getSupabase } from './supabaseClient.js';
-    import { requireAuth } from './auth.js';
+    import { requireAuth, isAdmin, getUserRole } from './auth.js';
     import { toast } from './toast.js';
 
     // State
@@ -213,7 +213,26 @@
     const btnDeselectAll = document.getElementById('btnDeselectAll');
 
     // Initialize
+    // Bulk import writes across many clients at once, so it is admin only.
+    // RLS is the real gate; this makes the reason legible. A pre-hook token
+    // (null role) is allowed through and left to RLS.
+    async function importAdminGate() {
+      if (await isAdmin()) return true;
+      const role = await getUserRole();
+      if (role === null) return true;
+      document.body.innerHTML = `
+        <div class="min-h-screen flex items-center justify-center p-6 bg-gray-50">
+          <div class="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 space-y-3 text-center">
+            <h1 class="text-lg font-semibold">Admin only</h1>
+            <p class="text-sm text-gray-600">Bulk import writes across many clients at once, so it is restricted to admins. Your role is <b>${role}</b>.</p>
+            <a href="./clients.html" class="inline-block px-4 py-2 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700">Back to clients</a>
+          </div>
+        </div>`;
+      return false;
+    }
+
     requireAuth().then(async () => {
+      if (!(await importAdminGate())) return;
       const supabase = await getSupabase();
       if (!supabase) {
         toast.error('Supabase not configured.');
@@ -222,6 +241,7 @@
       const { data } = await supabase
         .from('clients')
         .select('id,name,acronym,sales_partner,first_roster_date,ehr_access,reported_lives')
+        .is('deleted_at', null)
         .order('name');
       trackerClients = data || [];
     }).catch(() => { /* requireAuth already redirected to login */ });
