@@ -338,7 +338,8 @@ clientForm?.addEventListener('submit', async (e) => {
     if (!unchanged && newQty > 0 && newStart) {
       if (current) await supabase.from('weekly_commitments').update({ active: false }).eq('client_fk', clientId).eq('active', true);
       const { error: insC } = await supabase.from('weekly_commitments').insert({
-        client_fk: clientId, weekly_qty: newQty, start_week: newStart, active: true
+        client_fk: clientId, weekly_qty: newQty, start_week: newStart, active: true,
+        inserted_by: await currentUserEmail()
       });
       if (insC) { console.error(insC); return toast.error('Failed to save weekly commitment.'); }
     }
@@ -571,6 +572,24 @@ export async function requireAdminPage() {
       </div>
     </div>`;
   return false;
+}
+
+/* ===== Attribution (Build 9) =====
+   The AIHC incident: a stray override was written to a real client during
+   Build 8 testing and nothing in the data said it was a test. It was traceable
+   only because the person who wrote it remembered.
+
+   Every insert into completions, weekly_overrides and weekly_commitments now
+   records who made it. Same convention reconcile.js already used: the signed-in
+   email as text, so history stays readable after an account is retired.
+   Forward-only; existing rows keep NULL rather than inventing an author. */
+async function currentUserEmail() {
+  try {
+    const u = await getCurrentUser();
+    return u?.email || 'unknown';
+  } catch {
+    return 'unknown';
+  }
 }
 
 function syncDashboardStateToURL() {
@@ -1059,7 +1078,8 @@ logForm?.addEventListener('submit', async (e) => {
     occurred_on,                   // <-- DATE string, not ISO timestamp
     qty_completed: isUTC ? 0 : qty,
     qty_utc: isUTC ? qty : 0,
-    note: logForm.note.value?.trim() || null
+    note: logForm.note.value?.trim() || null,
+    inserted_by: await currentUserEmail()
   };
 
   await withBusy(logForm.querySelector('button[type="submit"]'), async () => {
@@ -1808,10 +1828,11 @@ ovrForm?.addEventListener('submit', async (e) => {
   const note = ovrForm.note.value?.trim() || null;
   if (weekly_qty < 0) return toast.warning('Weekly target cannot be negative.');
   const { data: existing } = await supabase.from('weekly_overrides').select('id').eq('client_fk', client_fk).eq('week_start', week_start).limit(1);
+  const by = await currentUserEmail();
   if (existing && existing.length) {
-    await supabase.from('weekly_overrides').update({ weekly_qty, note }).eq('id', existing[0].id);
+    await supabase.from('weekly_overrides').update({ weekly_qty, note, inserted_by: by }).eq('id', existing[0].id);
   } else {
-    await supabase.from('weekly_overrides').insert({ client_fk, week_start, weekly_qty, note });
+    await supabase.from('weekly_overrides').insert({ client_fk, week_start, weekly_qty, note, inserted_by: by });
   }
   closeOverrideModal();
   await loadDashboard();
@@ -2689,7 +2710,8 @@ async function skipWeekForClients(clientIds, weekStartYMD, reason) {
   const supabase = await getSupabase();
   if (!supabase) { toast.error('Supabase not configured.'); return false; }
   const note = reason ? `Skipped: ${reason}` : 'Skipped';
-  const rows = clientIds.map(id => ({ client_fk: id, week_start: weekStartYMD, weekly_qty: 0, note }));
+  const by = await currentUserEmail();
+  const rows = clientIds.map(id => ({ client_fk: id, week_start: weekStartYMD, weekly_qty: 0, note, inserted_by: by }));
   const { error } = await supabase.from('weekly_overrides').upsert(rows, { onConflict: 'client_fk,week_start' });
   if (error) { console.error(error); toast.error(`Failed to skip week: ${error.message}`); return false; }
   return true;
@@ -3031,7 +3053,7 @@ async function createRolloutPlan(clientId, { totalPopulation, testFilesQty, week
   // retire the old active row, start a new one this week.
   const currentWeekMon = toYMD(mondayOf(todayEST()));
   await supabase.from('weekly_commitments').update({ active: false }).eq('client_fk', clientId).eq('active', true);
-  await supabase.from('weekly_commitments').insert({ client_fk: clientId, weekly_qty: weeklyQty, start_week: currentWeekMon, active: true });
+  await supabase.from('weekly_commitments').insert({ client_fk: clientId, weekly_qty: weeklyQty, start_week: currentWeekMon, active: true, inserted_by: await currentUserEmail() });
 
   // Test week is over once the mass rollout starts
   await supabase.from('clients').update({ is_test: false }).eq('id', clientId);
