@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Set your password • Client Deliverables</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body class="bg-gray-50 min-h-screen flex items-center justify-center p-6">
+  <div class="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4">
+    <div>
+      <h1 class="text-2xl font-bold">Set your password</h1>
+      <p id="who" class="text-sm text-gray-500 mt-1">Checking your invite...</p>
+    </div>
+
+    <form id="pwForm" class="space-y-4 hidden">
+      <div>
+        <label class="block text-sm mb-1" for="pw">New password</label>
+        <input id="pw" type="password" autocomplete="new-password" required minlength="8"
+               class="w-full border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-200" />
+        <p class="text-xs text-gray-500 mt-1">
+          At least 8 characters. Passwords found in known data breaches are rejected,
+          so avoid anything you have used on another site.
+        </p>
+      </div>
+      <div>
+        <label class="block text-sm mb-1" for="pw2">Confirm password</label>
+        <input id="pw2" type="password" autocomplete="new-password" required minlength="8"
+               class="w-full border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-200" />
+      </div>
+      <p id="err" class="text-sm text-red-600"></p>
+      <button type="submit" id="submitBtn"
+              class="w-full px-4 py-3 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700 disabled:opacity-50">
+        Set password and continue
+      </button>
+    </form>
+
+    <div id="expired" class="hidden space-y-3">
+      <p class="text-sm text-gray-600">
+        This invite link is no longer valid. Invite links are single use and expire,
+        so this usually just means it was already opened or has been sitting a while.
+      </p>
+      <p class="text-sm text-gray-600">Ask for a fresh invite and open it directly.</p>
+      <a href="./login.html" class="inline-block px-4 py-2 rounded-lg border hover:bg-gray-50 text-sm">Back to sign in</a>
+    </div>
+  </div>
+
+  <script type="module">
+    import { getSupabase } from './supabaseClient.js';
+
+    const who = document.getElementById('who');
+    const form = document.getElementById('pwForm');
+    const expired = document.getElementById('expired');
+    const err = document.getElementById('err');
+    const btn = document.getElementById('submitBtn');
+
+    // An invite link arrives as a URL fragment carrying a one-time token.
+    // supabase-js consumes it on client creation (detectSessionInUrl defaults to
+    // true) and turns it into a real session. That session is what authorises
+    // the updateUser call below. It does NOT mean the account has a password:
+    // that is exactly what this page exists to set, and until it is set the
+    // person can never sign in again.
+    const supabase = await getSupabase();
+    if (!supabase) {
+      who.textContent = 'Supabase is not configured.';
+    } else {
+      // Give supabase-js a moment to process the fragment before asking.
+      let { data: { session } } = await supabase.auth.getSession();
+      if (!session) {
+        await new Promise(r => setTimeout(r, 400));
+        ({ data: { session } } = await supabase.auth.getSession());
+      }
+
+      if (!session) {
+        who.textContent = '';
+        expired.classList.remove('hidden');
+      } else {
+        who.textContent = `Signed in as ${session.user.email}. Choose a password to finish setting up your account.`;
+        form.classList.remove('hidden');
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          err.textContent = '';
+          const pw = document.getElementById('pw').value;
+          const pw2 = document.getElementById('pw2').value;
+          if (pw !== pw2) { err.textContent = 'The two passwords do not match.'; return; }
+
+          btn.disabled = true;
+          const prev = btn.textContent;
+          btn.textContent = 'Setting password...';
+          const { error } = await supabase.auth.updateUser({ password: pw });
+          btn.disabled = false;
+          btn.textContent = prev;
+
+          if (error) {
+            // Leaked-password protection was enabled for this project, so a
+            // password found in a breach corpus is refused here rather than
+            // silently accepted. Say so in plain language.
+            const m = (error.message || '').toLowerCase();
+            err.textContent = (m.includes('pwned') || m.includes('breach') || m.includes('compromis'))
+              ? 'That password appears in a known data breach. Please choose a different one.'
+              : (error.message || 'Could not set the password.');
+            return;
+          }
+          // Clear the invite fragment so a refresh does not replay it.
+          history.replaceState(null, '', location.pathname);
+          location.href = './index.html';
+        });
+      }
+    }
+  </script>
+</body>
+</html>

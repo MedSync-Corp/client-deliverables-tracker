@@ -7,7 +7,31 @@ export async function getCurrentUser() {
   return session?.user || null;
 }
 
+/* Invite and password-recovery links arrive as a URL fragment carrying a
+   one-time token, and Supabase sends them to the project's configured Site URL,
+   which is not necessarily the page that knows what to do with them. Without
+   this, an invited person lands on the dashboard or the sign-in form with a
+   valid session but no password, and can never sign in again.
+
+   Route any such fragment to the page that exists to handle it, preserving the
+   fragment so the token survives the hop. Runs before anything else on every
+   protected page, and on login.html. */
+export function routeAuthFragment() {
+  const h = location.hash || '';
+  // A live invite/recovery token, OR the error fragment Supabase sends back when
+  // that token has expired or was already used. Both belong on the same page:
+  // one so a password can be set, the other so the person is told why the link
+  // did not work instead of staring at a sign-in form they have no password for.
+  const isAuthLink = /[#&]type=(invite|recovery|signup)/.test(h);
+  const isAuthError = /[#&](error|error_code)=/.test(h);
+  if (!isAuthLink && !isAuthError) return false;
+  if (location.pathname.endsWith('accept-invite.html')) return false;
+  location.replace('./accept-invite.html' + h);
+  return true;
+}
+
 export async function requireAuth(redirect = './login.html') {
+  if (routeAuthFragment()) throw new Error('Redirecting to invite acceptance');
   const user = await getCurrentUser();
   if (!user) {
     // remember where to return after login

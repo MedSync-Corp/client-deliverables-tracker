@@ -29,9 +29,13 @@
   </div>
 
   <script type="module">
-    import { signIn, getCurrentUser } from './auth.js';
+    import { signIn, getCurrentUser, routeAuthFragment } from './auth.js';
 
     document.addEventListener('DOMContentLoaded', async () => {
+      // An invite or recovery link may land here. Hand it to the page that can
+      // actually finish the job before doing anything else.
+      if (routeAuthFragment()) return;
+
       // If already signed in, bounce to the app
       const user = await getCurrentUser();
       if (user) {
