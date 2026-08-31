@@ -1,0 +1,33 @@
+{
+  "name": "medsync-client-deliverables-tracker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.13.1"
+  },
+  "scripts": {
+    "build": "node scripts/build-artifact.mjs",
+    "build:test": "DD_ENVIRONMENT_MANIFEST=config/staging-manifest.test.json node scripts/build-artifact.mjs",
+    "check": "npm run check:source && npm run test:unit && npm run build:test && npm run check:artifact",
+    "check:artifact": "node scripts/verify-artifact.mjs",
+    "check:source": "node scripts/check-source-boundary.mjs",
+    "lint": "eslint . --max-warnings=0",
+    "test": "npm run test:unit && npm run test:e2e",
+    "test:postgres-contract": "node scripts/test-postgres-contract.mjs",
+    "test:unit": "node --test tests/unit/*.test.js",
+    "test:e2e": "npm run build:test && playwright test",
+    "supabase:check": "supabase db lint --local && supabase test db",
+    "supabase:reset": "supabase db reset --local"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.62.1",
+    "@supabase/supabase-js": "2.112.4",
+    "esbuild": "0.28.2",
+    "eslint": "10.9.1",
+    "globals": "17.11.0",
+    "supabase": "2.116.0",
+    "tailwindcss": "3.4.19"
+  }
+}

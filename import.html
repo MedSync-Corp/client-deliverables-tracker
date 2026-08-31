@@ -214,12 +214,10 @@
 
     // Initialize
     // Bulk import writes across many clients at once, so it is admin only.
-    // RLS is the real gate; this makes the reason legible. A pre-hook token
-    // (null role) is allowed through and left to RLS.
+    // RLS is the real gate; this makes the reason legible. Unknown is deny.
     async function importAdminGate() {
       if (await isAdmin()) return true;
       const role = await getUserRole();
-      if (role === null) return true;
       document.body.innerHTML = `
         <div class="min-h-screen flex items-center justify-center p-6 bg-gray-50">
           <div class="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 space-y-3 text-center">
@@ -824,16 +822,14 @@
               continue;
             }
 
-            const insertData = {
-              name: row.newName,
-              acronym: row.newAcronym || null,
-              sales_partner: row.selectedPartner || null,
-              reported_lives: row.reportedLives,
-              first_roster_date: row.firstRoster || null,
-              ehr_access: row.ehrAccess || false
-            };
-
-            const { error } = await supabase.from('clients').insert(insertData);
+            const { error } = await supabase.rpc('import_client_v1', {
+              p_idempotency_key: crypto.randomUUID(), p_client_id: null,
+              p_name: row.newName, p_acronym: row.newAcronym || null,
+              p_sales_partner: row.selectedPartner || null,
+              p_reported_lives: row.reportedLives,
+              p_first_roster_date: row.firstRoster || null,
+              p_ehr_access: row.ehrAccess || false,
+            });
             if (error) throw error;
             results.created++;
 
@@ -845,30 +841,14 @@
               continue;
             }
 
-            const updateData = {};
-
-            // Only update fields that have values from the import
-            if (row.selectedPartner !== undefined) {
-              updateData.sales_partner = row.selectedPartner;
-            }
-            if (row.reportedLives != null) {
-              updateData.reported_lives = row.reportedLives;
-            }
-            if (row.firstRoster) {
-              updateData.first_roster_date = row.firstRoster;
-            }
-            // Always update ehr_access since it's a boolean
-            updateData.ehr_access = row.ehrAccess || false;
-
-            if (Object.keys(updateData).length === 0) {
-              results.skipped++;
-              continue;
-            }
-
-            const { error } = await supabase
-              .from('clients')
-              .update(updateData)
-              .eq('id', clientId);
+            const { error } = await supabase.rpc('import_client_v1', {
+              p_idempotency_key: crypto.randomUUID(), p_client_id: clientId,
+              p_name: null, p_acronym: null,
+              p_sales_partner: row.selectedPartner ?? null,
+              p_reported_lives: row.reportedLives ?? null,
+              p_first_roster_date: row.firstRoster || null,
+              p_ehr_access: row.ehrAccess || false,
+            });
 
             if (error) throw error;
             results.updated++;

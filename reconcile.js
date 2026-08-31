@@ -379,13 +379,10 @@ async function loadReconcile() {
   renderRecent();
 }
 
-/* Admin gate for this page. A pre-hook token (null role) is allowed through and
-   left to RLS, so enabling the auth hook is not a prerequisite for the page to
-   keep working for the existing account. */
+/* Admin gate for this page. Unknown role is deny. */
 async function reconcileAdminGate() {
   if (await isAdmin()) return true;
   const role = await getUserRole();
-  if (role === null) return true;
   document.body.innerHTML = `
     <div class="min-h-screen flex items-center justify-center p-6 bg-gray-50">
       <div class="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 space-y-3 text-center">

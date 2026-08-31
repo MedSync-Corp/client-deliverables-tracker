@@ -7,6 +7,7 @@ import { getUserRole, isAdmin, canDelete } from './auth.js';
 
 /* ===== Utils ===== */
 const fmt = (n) => Number(n || 0).toLocaleString();
+const operationKey = () => crypto.randomUUID();
 
 // Paginated fetch — Supabase/PostgREST caps each request at ~1000 rows. For
 // tables that can exceed that (notably `completions`), a single .select()
@@ -280,29 +281,16 @@ clientForm?.addEventListener('submit', async (e) => {
 
   let clientId = clientForm.client_id.value?.trim() || null;
 
-  if (clientId) {
-    const { error } = await supabase.from('clients').update(payload).eq('id', clientId);
-    if (error) { console.error(error); return toast.error('Failed to update client.'); }
-  } else {
-    const { data: row, error } = await supabase.from('clients').insert(payload).select('id').single();
-    if (error) { console.error(error); return toast.error('Failed to create client.'); }
-    clientId = row.id;
-  }
-
-  await supabase.from('client_addresses').delete().eq('client_fk', clientId);
-  if (addrs.length) await supabase.from('client_addresses').insert(addrs.map(a => ({ client_fk: clientId, ...a })));
-  await supabase.from('client_emrs').delete().eq('client_fk', clientId);
-  if (emrs.length) await supabase.from('client_emrs').insert(emrs.map(e => ({ client_fk: clientId, ...e })));
-
   const { qtyEl, startEl } = weeklyEls();
   const inputQty = qtyEl?.value?.trim();
   const inputStart = startEl?.value?.trim();
 
+  let commitment = null;
   if (inputQty || inputStart) {
     const { data: existing } = await supabase
       .from('weekly_commitments')
       .select('weekly_qty,start_week,active')
-      .eq('client_fk', clientId)
+      .eq('client_fk', clientId || '00000000-0000-0000-0000-000000000000')
       .eq('active', true)
       .order('start_week', { ascending: false })
       .limit(1);
@@ -335,15 +323,19 @@ clientForm?.addEventListener('submit', async (e) => {
     const unchanged = current && Number(current.weekly_qty) === newQty &&
       String(current.start_week).slice(0, 10) === String(newStart).slice(0, 10);
 
-    if (!unchanged && newQty > 0 && newStart) {
-      if (current) await supabase.from('weekly_commitments').update({ active: false }).eq('client_fk', clientId).eq('active', true);
-      const { error: insC } = await supabase.from('weekly_commitments').insert({
-        client_fk: clientId, weekly_qty: newQty, start_week: newStart, active: true,
-        inserted_by: await currentUserEmail()
-      });
-      if (insC) { console.error(insC); return toast.error('Failed to save weekly commitment.'); }
-    }
+    if (!unchanged && newQty > 0 && newStart) commitment = { weekly_qty: newQty, start_week: newStart };
   }
+
+  const { data: saved, error } = await supabase.rpc('save_client_v1', {
+    p_idempotency_key: operationKey(),
+    p_client_id: clientId,
+    p_client: payload,
+    p_addresses: addrs,
+    p_emrs: emrs,
+    p_commitment: commitment,
+  });
+  if (error) { console.error(error); return toast.error('Failed to save client atomically.'); }
+  clientId = saved.clientId;
 
   closeClientModal();
   await loadClientsList();
@@ -375,11 +367,9 @@ async function handleDelete(clientId, clientName = 'this client') {
   });
   if (!ok) return;
   const supabase = await getSupabase(); if (!supabase) return toast.error('Supabase not configured.');
-  // deleted_at is a genuine timestamp, so toISOString is correct here. It is
-  // NOT a calendar-date key, which is the case that must use toYMD.
-  const { error } = await supabase.from('clients')
-    .update({ deleted_at: new Date().toISOString() })
-    .eq('id', clientId);
+  const { error } = await supabase.rpc('set_client_deleted_v1', {
+    p_idempotency_key: operationKey(), p_client_id: clientId, p_deleted: true,
+  });
   if (error) {
     console.error(error);
     return toast.error(`Could not delete: ${error.message}`);
@@ -398,7 +388,9 @@ async function handleRestore(clientId, clientName = 'this client') {
   });
   if (!ok) return;
   const supabase = await getSupabase(); if (!supabase) return toast.error('Supabase not configured.');
-  const { error } = await supabase.from('clients').update({ deleted_at: null }).eq('id', clientId);
+  const { error } = await supabase.rpc('set_client_deleted_v1', {
+    p_idempotency_key: operationKey(), p_client_id: clientId, p_deleted: false,
+  });
   if (error) { console.error(error); return toast.error(`Could not restore: ${error.message}`); }
   await loadClientsList(); await loadDashboard();
   toast.success(`${clientName} restored`);
@@ -532,7 +524,7 @@ function wireMondaySnap() {
    every render that can produce such elements, because the clients table is
    rebuilt on each sort, filter and refresh. */
 async function applyRoleVisibility() {
-  const admin = await canDelete(); // null role (pre-hook token) resolves permissive
+  const admin = await canDelete();
   document.querySelectorAll('[data-admin-only]').forEach(el => {
     if (el.tagName === 'OPTION') {
       el.hidden = !admin;
@@ -558,7 +550,6 @@ async function applyRoleVisibility() {
 export async function requireAdminPage() {
   if (await isAdmin()) return true;
   const role = await getUserRole();
-  if (role === null) return true; // pre-hook token: let RLS be the gate
   document.body.innerHTML = `
     <div class="min-h-screen flex items-center justify-center p-6 bg-gray-50">
       <div class="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 space-y-3 text-center">
@@ -1435,20 +1426,11 @@ async function togglePauseClient(clientId, shouldPause, pauseReason = null) {
   const status = shouldPause
     ? (pauseReason === 'medsync' ? 'paused_medsync' : 'paused_client')
     : 'active';
-  const { error } = await setClientStatus(clientId, status);
+  const reactivationStart = shouldPause ? null : toYMD(mondayOf(todayEST()));
+  const { error } = await setClientStatus(clientId, status, reactivationStart);
   if (error) {
     toast.error(error.message);
     return;
-  }
-
-  // When resuming, update the baseline's start_week to current week so there's no carryover from paused period
-  if (!shouldPause) {
-    const currentWeekMon = toYMD(mondayOf(todayEST()));
-    await supabase
-      .from('weekly_commitments')
-      .update({ start_week: currentWeekMon })
-      .eq('client_fk', clientId)
-      .eq('active', true);
   }
 
   toast.success(shouldPause ? 'Client paused' : 'Client resumed');
@@ -1725,7 +1707,8 @@ async function loadClientDetail() {
         confirmLabel: 'Mark Awaiting Patients', confirmClass: 'bg-blue-600 hover:bg-blue-700'
       });
       if (!ok) return;
-      const { error } = await setClientStatus(id, newStatus);
+      const reactivationStart = newStatus === 'active' ? toYMD(mondayOf(todayEST())) : null;
+      const { error } = await setClientStatus(id, newStatus, reactivationStart);
       if (error) { console.error(error); return toast.error('Failed to update client status.'); }
       toast.success(awaiting ? 'Client marked Active' : 'Client marked Awaiting Patients');
       loadClientDetail();
@@ -2673,11 +2656,18 @@ function legacyFieldsFor(status) {
   }
 }
 
-// The single write path for client status: status + legacy booleans together.
-async function setClientStatus(clientId, status) {
+// The single write path for client status: status, legacy fields, and an
+// optional reactivation baseline move commit in one database transaction.
+async function setClientStatus(clientId, status, reactivationStart = null) {
   const supabase = await getSupabase();
   if (!supabase) return { error: new Error('Supabase not configured') };
-  return supabase.from('clients').update({ status, ...legacyFieldsFor(status) }).eq('id', clientId);
+  return supabase.rpc('set_client_status_v1', {
+    p_idempotency_key: operationKey(),
+    p_client_id: clientId,
+    p_status: status,
+    p_expected_updated_at: null,
+    p_reactivation_start: reactivationStart,
+  });
 }
 
 function getClientStatus(client, wk) {
@@ -2889,19 +2879,9 @@ async function requestStatusChange(clientId, status, clientName) {
   const p = prompts[status];
   if (!p || !(await confirmDialog(p))) return false;
 
-  const { error } = await setClientStatus(clientId, status);
+  const reactivationStart = status === 'active' ? toYMD(mondayOf(todayEST())) : null;
+  const { error } = await setClientStatus(clientId, status, reactivationStart);
   if (error) { console.error(error); toast.error('Failed to update client status.'); return false; }
-
-  // Reactivating a dormant client: move the baseline start to this week so the
-  // paused/terminated period doesn't create a huge carry-in (same as Resume).
-  if (status === 'active') {
-    const supabase = await getSupabase();
-    const currentWeekMon = toYMD(mondayOf(todayEST()));
-    await supabase.from('weekly_commitments')
-      .update({ start_week: currentWeekMon })
-      .eq('client_fk', clientId)
-      .eq('active', true);
-  }
 
   toast.success(`Client marked ${STATUS_LABELS[status]}`);
   await loadClientsList();
@@ -3027,15 +3007,17 @@ function openRolloutModal(client) {
 
 async function createRolloutPlan(clientId, { totalPopulation, testFilesQty, weeksPlanned, note }, { weeklyQty, qtys }) {
   const supabase = await getSupabase(); if (!supabase) { toast.error('Supabase not configured.'); return false; }
-
-  const { data: plan, error } = await supabase.from('rollout_plans').insert({
-    client_fk: clientId,
-    total_population: totalPopulation,
-    test_files_qty: testFilesQty,
-    weeks_planned: weeksPlanned,
-    weekly_qty: weeklyQty,
-    note
-  }).select('id').single();
+  const { error } = await supabase.rpc('create_rollout_plan_v1', {
+    p_idempotency_key: operationKey(),
+    p_client_id: clientId,
+    p_total_population: totalPopulation,
+    p_test_files_qty: testFilesQty,
+    p_weeks_planned: weeksPlanned,
+    p_weekly_qty: weeklyQty,
+    p_week_quantities: qtys,
+    p_start_week: toYMD(mondayOf(todayEST())),
+    p_note: note,
+  });
   if (error) {
     console.error(error);
     toast.error(error.message.includes('rollout_plans_one_active_per_client')
@@ -3043,20 +3025,6 @@ async function createRolloutPlan(clientId, { totalPopulation, testFilesQty, week
       : 'Failed to create rollout plan.');
     return false;
   }
-
-  const { error: weeksErr } = await supabase.from('rollout_weeks').insert(
-    qtys.map((qty, i) => ({ plan_fk: plan.id, week_index: i + 1, qty }))
-  );
-  if (weeksErr) { console.error(weeksErr); toast.error('Failed to create rollout weeks.'); return false; }
-
-  // Baseline commitment: same pattern as the client form / Resume —
-  // retire the old active row, start a new one this week.
-  const currentWeekMon = toYMD(mondayOf(todayEST()));
-  await supabase.from('weekly_commitments').update({ active: false }).eq('client_fk', clientId).eq('active', true);
-  await supabase.from('weekly_commitments').insert({ client_fk: clientId, weekly_qty: weeklyQty, start_week: currentWeekMon, active: true, inserted_by: await currentUserEmail() });
-
-  // Test week is over once the mass rollout starts
-  await supabase.from('clients').update({ is_test: false }).eq('id', clientId);
 
   toast.success(`Rollout plan created — ${fmt(weeklyQty)}/wk over ${weeksPlanned} weeks`);
   await loadClientsList();
@@ -3070,7 +3038,6 @@ async function confirmRolloutWeek(weekId, planId, weekIndex, clientName) {
   const { data: siblings } = await supabase.from('rollout_weeks').select('id,confirmed').eq('plan_fk', planId);
   const unconfirmed = (siblings || []).filter(w => !w.confirmed);
   const isFinal = unconfirmed.length === 1 && unconfirmed[0].id === weekId;
-
   const ok = await confirmDialog({
     title: `Confirm Week ${weekIndex} Complete`,
     message: isFinal
@@ -3080,17 +3047,12 @@ async function confirmRolloutWeek(weekId, planId, weekIndex, clientName) {
   });
   if (!ok) return;
 
-  const user = await getCurrentUser();
-  const { error } = await supabase.from('rollout_weeks').update({
-    confirmed: true,
-    confirmed_at: new Date().toISOString(),
-    confirmed_by: user?.email || null
-  }).eq('id', weekId);
+  const { data, error } = await supabase.rpc('confirm_rollout_week_v1', {
+    p_idempotency_key: operationKey(), p_plan_id: planId,
+    p_week_id: weekId, p_expected_week_index: weekIndex,
+  });
   if (error) { console.error(error); toast.error('Failed to confirm week.'); return; }
-
-  if (isFinal) await supabase.from('rollout_plans').update({ status: 'completed' }).eq('id', planId);
-
-  toast.success(isFinal ? 'Final week confirmed — rollout complete' : `Week ${weekIndex} confirmed`);
+  toast.success(data.planCompleted ? 'Final week confirmed — rollout complete' : `Week ${weekIndex} confirmed`);
   await loadClientsList();
   await loadDashboard();
   await loadClientDetail();
@@ -3104,10 +3066,11 @@ async function unconfirmRolloutWeek(weekId, planId, weekIndex, clientName) {
   });
   if (!ok) return;
   const supabase = await getSupabase(); if (!supabase) return;
-  const { error } = await supabase.from('rollout_weeks').update({ confirmed: false, confirmed_at: null, confirmed_by: null }).eq('id', weekId);
+  const { error } = await supabase.rpc('reopen_rollout_week_v1', {
+    p_idempotency_key: operationKey(), p_plan_id: planId,
+    p_week_id: weekId, p_expected_week_index: weekIndex,
+  });
   if (error) { console.error(error); toast.error('Failed to un-confirm week.'); return; }
-  // A completed plan with a re-opened week is active again
-  await supabase.from('rollout_plans').update({ status: 'active' }).eq('id', planId).eq('status', 'completed');
   toast.success(`Week ${weekIndex} un-confirmed`);
   await loadClientsList();
   await loadDashboard();
@@ -3137,7 +3100,10 @@ async function editRolloutWeekQty(weekId, weekIndex, currentQty) {
     const qty = Number(wrap.querySelector('[name=rw_qty]').value);
     if (!(qty >= 0)) return;
     const supabase = await getSupabase(); if (!supabase) return;
-    const { error } = await supabase.from('rollout_weeks').update({ qty }).eq('id', weekId).eq('confirmed', false);
+    const { error } = await supabase.rpc('update_rollout_week_qty_v1', {
+      p_idempotency_key: operationKey(), p_week_id: weekId,
+      p_expected_week_index: weekIndex, p_qty: qty,
+    });
     if (error) { console.error(error); toast.error('Failed to update week quantity.'); return; }
     close();
     toast.success(`Week ${weekIndex} set to ${fmt(qty)}`);
@@ -3154,7 +3120,9 @@ async function cancelRolloutPlan(planId, clientName) {
   });
   if (!ok) return;
   const supabase = await getSupabase(); if (!supabase) return;
-  const { error } = await supabase.from('rollout_plans').update({ status: 'canceled' }).eq('id', planId);
+  const { error } = await supabase.rpc('cancel_rollout_plan_v1', {
+    p_idempotency_key: operationKey(), p_plan_id: planId,
+  });
   if (error) { console.error(error); toast.error('Failed to cancel plan.'); return; }
   toast.success('Rollout plan canceled');
   await loadClientsList();

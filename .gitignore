@@ -19,8 +19,17 @@ reports/
 build-harness/
 *fixture*.js
 
-# Environment (contains secrets)
-env.js
+# Generated local artifacts and provider-neutral test output
+dist/
+node_modules/
+playwright-report/
+test-results/
+.supabase/
+supabase/.temp/
+
+# Environment manifests can contain public runtime configuration. The checked-in
+# examples are placeholders only; real provider manifests stay outside source.
+config/staging-manifest.local.json
 
 # OS files
 .DS_Store

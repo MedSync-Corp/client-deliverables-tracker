@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "environment": "staging",
+  "projectRef": "aaaaaaaaaaaaaaaaaaaa",
+  "supabaseUrl": "https://aaaaaaaaaaaaaaaaaaaa.supabase.co",
+  "publishableKey": "sb_publishable_synthetic_test_key_not_a_credential",
+  "authIssuer": "https://aaaaaaaaaaaaaaaaaaaa.supabase.co/auth/v1",
+  "allowedOrigin": "http://127.0.0.1:4173",
+  "releaseSha": "0000000000000000000000000000000000000000",
+  "migrationHead": "20260831003000",
+  "syntheticOnly": true,
+  "writersEnabled": false
+}

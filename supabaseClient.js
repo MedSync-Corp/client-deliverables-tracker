@@ -1,11 +1,15 @@
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./env.js";
+import { getRuntimeEnvironment } from './env.js';
 
 let _supabase = null;
-export function supabaseReady(){ return !!(SUPABASE_URL && SUPABASE_ANON_KEY); }
+export function supabaseReady(){
+  try { getRuntimeEnvironment(); return true; } catch { return false; }
+}
 export async function getSupabase(){
-  if(!supabaseReady()) return null;
   if(_supabase) return _supabase;
-  const mod = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.1/+esm");
-  _supabase = mod.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  const environment = getRuntimeEnvironment();
+  const mod = await import('./vendor/supabase-client.js');
+  _supabase = mod.createClient(environment.supabaseUrl, environment.publishableKey, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+  });
   return _supabase;
 }

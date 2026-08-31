@@ -1,0 +1,60 @@
+name: DD staging safety
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dd-staging-safety-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          fetch-tags: false
+          persist-credentials: false
+
+      - name: Install pinned Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: Install frozen dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install Chromium test runtime
+        run: npx playwright install --with-deps chromium
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Static and artifact verification
+        run: npm run check
+
+      - name: Browser isolation verification
+        run: npm run test:e2e
+
+      - name: PostgreSQL transaction contract
+        run: npm run test:postgres-contract
+        env:
+          PG_BIN: /usr/lib/postgresql/16/bin
+
+      - name: Start and reset exact local Supabase stack
+        run: npm run supabase:reset
+
+      - name: Supabase lint and pgTAP contract
+        run: npm run supabase:check
+
+      - name: Stop local Supabase stack
+        if: always()
+        run: npx supabase stop --no-backup

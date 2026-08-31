@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "environment": "staging",
+  "projectRef": "REPLACE_WITH_DEDICATED_STAGING_PROJECT_REF",
+  "supabaseUrl": "REPLACE_WITH_DEDICATED_STAGING_SUPABASE_URL",
+  "publishableKey": "REPLACE_WITH_STAGING_PUBLISHABLE_KEY",
+  "authIssuer": "REPLACE_WITH_STAGING_AUTH_ISSUER",
+  "allowedOrigin": "https://deliverables-staging.medsyncorp.com",
+  "releaseSha": "REPLACED_BY_BUILD",
+  "migrationHead": "20260831003000",
+  "syntheticOnly": true,
+  "writersEnabled": false
+}
